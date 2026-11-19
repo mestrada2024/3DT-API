@@ -30,7 +30,10 @@ const ADMIN_GROUP_ITEMS_BASE: NavItem[] = [
   { to: "/admin/empresas", label: "Empresas" }
 ];
 
-const ADMIN_GROUP_ITEM_ROOT_ONLY: NavItem = { to: "/admin/usuarios", label: "Usuarios" };
+const ADMIN_GROUP_ITEMS_ROOT_ONLY: NavItem[] = [
+  { to: "/admin/usuarios", label: "Usuarios" },
+  { to: "/admin/clientes", label: "Clientes" }
+];
 
 const MENSAJERIA_ITEM: NavItem = { to: "/admin/mensajeria", label: "Mensajería" };
 const ALERTAS_ITEM: NavItem = { to: "/alertas", label: "Alertas" };
@@ -118,7 +121,7 @@ export function AppHeader() {
 
   const adminGroup: NavGroup = {
     label: "Administración",
-    items: isRoot ? [...ADMIN_GROUP_ITEMS_BASE, ADMIN_GROUP_ITEM_ROOT_ONLY] : ADMIN_GROUP_ITEMS_BASE
+    items: isRoot ? [...ADMIN_GROUP_ITEMS_BASE, ...ADMIN_GROUP_ITEMS_ROOT_ONLY] : ADMIN_GROUP_ITEMS_BASE
   };
 
   const [unreadAlerts, setUnreadAlerts] = useState(0);

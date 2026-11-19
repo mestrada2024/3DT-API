@@ -1,24 +1,31 @@
 import fp from "fastify-plugin";
 
-const DEFAULT_INTERVAL_SECONDS = 1800; // 30 min
+const DEFAULT_INTERVAL_SECONDS = 900; // 15 min
 const MIN_INTERVAL_SECONDS = 300;
-const STALE_HOURS = 24;
+const DEFAULT_CLOSE_HOURS = 24;
+
+const OPEN_STATUSES = ["abierto", "en_progreso"];
+
+const AUTO_CLOSE_MESSAGE =
+  "Este ticket se cerró automáticamente después de {horas} horas sin actividad. " +
+  "Si necesitás algo más, abrí un ticket nuevo desde el chat.";
 
 /**
- * Libera tickets reclamados sin actividad en 24h — pedido explícito
- * del usuario 2026-10-26: "después de 24 horas sin respuesta, el
- * chat o ticket se liberará para que otro agente pueda dar
- * seguimiento". Usa ChatTicket.updatedAt como proxy de "última
- * actividad" (no existe todavía un hilo de mensajes separado — eso
- * es Fase 3; cuando exista, este chequeo debería mirar el último
- * mensaje, no updatedAt del ticket).
+ * Cierre automático de tickets — pedido del usuario 2026-10-29: "los
+ * tickets tienen duración de 24 horas, después de ese tiempo se
+ * cierran". Reemplaza la liberación a 24h del 2026-10-26 (que solo
+ * desasignaba al agente): cerrar ya saca al ticket de la cola.
  *
- * Solo libera tickets "abierto"/"en_progreso" — uno "resuelto" o
- * "cerrado" ya no necesita seguimiento, aunque esté asignado.
+ * Las horas se cuentan desde la ÚLTIMA ACTIVIDAD (último mensaje de
+ * cualquiera, o el último cambio del ticket — updatedAt), no desde la
+ * creación, para no cortar una conversación en curso. Deja un mensaje
+ * del bot en el hilo explicando el cierre.
  *
- * Configurable por variables de entorno:
- * - CHAT_TICKET_RELEASE_ENABLED=false   desactiva la liberación automática
- * - CHAT_TICKET_RELEASE_INTERVAL_SECONDS=1800   cada cuánto revisar (mínimo 300)
+ * Variables de entorno (mismos nombres que la liberación anterior,
+ * para no romper configuraciones existentes):
+ * - CHAT_TICKET_RELEASE_ENABLED=false   desactiva el cierre automático
+ * - CHAT_TICKET_RELEASE_INTERVAL_SECONDS=900   cada cuánto revisar (mínimo 300)
+ * - CHAT_TICKET_AUTOCLOSE_HOURS=24   horas sin actividad para cerrar
  */
 export default fp(async (app) => {
 
@@ -27,7 +34,7 @@ export default fp(async (app) => {
   if (!enabled) {
 
     app.log.info(
-      "Chat tickets: liberación automática a 24h desactivada (CHAT_TICKET_RELEASE_ENABLED=false)"
+      "Chat tickets: cierre automático desactivado (CHAT_TICKET_RELEASE_ENABLED=false)"
     );
 
     return;
@@ -41,9 +48,14 @@ export default fp(async (app) => {
     MIN_INTERVAL_SECONDS
   );
 
+  const closeHours = Math.max(
+    parseInt(process.env.CHAT_TICKET_AUTOCLOSE_HOURS || String(DEFAULT_CLOSE_HOURS), 10) || DEFAULT_CLOSE_HOURS,
+    1
+  );
+
   let running = false;
 
-  const runRelease = async () => {
+  const runAutoClose = async () => {
 
     if (running) {
       return;
@@ -53,30 +65,58 @@ export default fp(async (app) => {
 
     try {
 
-      const staleBefore = new Date(Date.now() - STALE_HOURS * 60 * 60 * 1000);
+      const cutoff = new Date(Date.now() - closeHours * 60 * 60 * 1000);
 
-      const result = await app.prisma.chatTicket.updateMany({
-        where: {
-          assignedToUserId: { not: null },
-          status: { in: ["abierto", "en_progreso"] },
-          updatedAt: { lt: staleBefore }
-        },
-        data: {
-          assignedToUserId: null,
-          assignedToUsername: null
-        }
+      /** Candidatos: abiertos y sin cambios del ticket desde el corte. */
+      const candidates = await app.prisma.chatTicket.findMany({
+        where: { status: { in: OPEN_STATUSES }, updatedAt: { lt: cutoff } },
+        select: { id: true }
       });
 
-      if (result.count > 0) {
+      if (candidates.length === 0) {
+        return;
+      }
+
+      /** Descarta los que tuvieron mensajes después del corte (los del
+       * cliente no tocan updatedAt — ver POST /tickets/:id/messages). */
+      const recent = await app.prisma.chatMessage.groupBy({
+        by: ["ticketId"],
+        where: { ticketId: { in: candidates.map((t) => t.id) }, createdAt: { gte: cutoff } }
+      });
+
+      const activeIds = new Set(recent.map((r) => r.ticketId));
+      const toClose = candidates.map((t) => t.id).filter((id) => !activeIds.has(id));
+
+      for (const id of toClose) {
+
+        const result = await app.prisma.chatTicket.updateMany({
+          where: { id, status: { in: OPEN_STATUSES } },
+          data: { status: "cerrado" }
+        });
+
+        if (result.count === 0) {
+          continue;
+        }
+
+        await app.prisma.chatMessage.create({
+          data: {
+            ticketId: id,
+            senderType: "bot",
+            body: AUTO_CLOSE_MESSAGE.split("{horas}").join(String(closeHours))
+          }
+        });
+      }
+
+      if (toClose.length > 0) {
         app.log.info(
-          { liberados: result.count },
-          "Chat tickets: liberados por 24h sin actividad"
+          { cerrados: toClose, horas: closeHours },
+          "Chat tickets: cerrados por inactividad"
         );
       }
 
     } catch (error) {
 
-      app.log.error(error, "Chat tickets: falló la liberación automática");
+      app.log.error(error, "Chat tickets: falló el cierre automático");
 
     } finally {
 
@@ -84,15 +124,15 @@ export default fp(async (app) => {
     }
   };
 
-  const timer = setInterval(runRelease, intervalSeconds * 1000);
+  const timer = setInterval(runAutoClose, intervalSeconds * 1000);
 
   app.addHook("onClose", async () => {
     clearInterval(timer);
   });
 
   app.log.info(
-    `Chat tickets: liberación automática a ${STALE_HOURS}h activa, revisa cada ${intervalSeconds}s`
+    `Chat tickets: cierre automático a ${closeHours}h sin actividad, revisa cada ${intervalSeconds}s`
   );
 
-  runRelease();
+  runAutoClose();
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { AppHeader } from "../components/AppHeader";
 import { ApiError } from "../api/client";
@@ -36,7 +37,21 @@ function usesQueues(role: string): boolean {
   return role === "user" || role === "supervisor";
 }
 
-export function UsersAdmin() {
+/**
+ * Misma pantalla para dos módulos separados (pedido 2026-10-29:
+ * "separar módulo de clientes con todos los demás tipos de usuarios"):
+ * - "staff" (/admin/usuarios): root, admin, supervisor, agente — con colas.
+ * - "clientes" (/admin/clientes): solo rol cliente — rol fijo, WhatsApp
+ *   obligatorio, empresas; sin colas.
+ * El backend es el mismo (/api/v1/admin/users); acá solo se filtra la
+ * lista y se fijan los campos según el módulo.
+ */
+export function UsersAdmin({ audience = "staff" }: { audience?: "staff" | "clientes" }) {
+  const isClientes = audience === "clientes";
+  const roleOptions = ROLES.filter((r) => r.value !== "cliente");
+  const defaultRole = isClientes ? "cliente" : "user";
+  const noun = isClientes ? "cliente" : "usuario";
+
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [queues, setQueues] = useState<ChatQueue[]>([]);
@@ -48,7 +63,7 @@ export function UsersAdmin() {
   const [saving, setSaving] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState("user");
+  const [role, setRole] = useState(defaultRole);
   const [whatsapp, setWhatsapp] = useState("");
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
   const [selectedQueues, setSelectedQueues] = useState<number[]>([]);
@@ -89,6 +104,8 @@ export function UsersAdmin() {
     load();
   }, [load]);
 
+  const visibleUsers = users.filter((u) => (isClientes ? u.role === "cliente" : u.role !== "cliente"));
+
   function toggleInList<T>(list: T[], setList: (v: T[]) => void, value: T) {
     if (list.includes(value)) {
       setList(list.filter((v) => v !== value));
@@ -125,14 +142,14 @@ export function UsersAdmin() {
 
       setUsername("");
       setPassword("");
-      setRole("user");
+      setRole(defaultRole);
       setWhatsapp("");
       setSelectedCompanies([]);
       setSelectedQueues([]);
       setShowForm(false);
       load();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : "No se pudo crear el usuario");
+      setFormError(err instanceof ApiError ? err.message : `No se pudo crear el ${noun}`);
     } finally {
       setSaving(false);
     }
@@ -209,12 +226,20 @@ export function UsersAdmin() {
 
       <main className="app-main">
         <div className="dashboard-toolbar">
-          <h1>Usuarios</h1>
+          <h1>{isClientes ? "Clientes" : "Usuarios"}</h1>
 
           <button className="btn-primary" onClick={() => setShowForm((v) => !v)}>
-            {showForm ? "Cancelar" : "+ Nuevo usuario"}
+            {showForm ? "Cancelar" : `+ Nuevo ${noun}`}
           </button>
         </div>
+
+        <p className="submodule-help">
+          {isClientes ? (
+            <>Usuarios de las empresas clientes: acceden al chat y a los datos de sus empresas. El personal interno se administra en <Link to="/admin/usuarios">Usuarios</Link>.</>
+          ) : (
+            <>Personal interno: root, administradores, supervisores y agentes. Los usuarios de las empresas clientes se administran en <Link to="/admin/clientes">Clientes</Link>.</>
+          )}
+        </p>
 
         {showForm && (
           <form className="inline-panel" onSubmit={handleCreate}>
@@ -227,14 +252,16 @@ export function UsersAdmin() {
                 <span>Contraseña *</span>
                 <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
               </label>
-              <label className="field">
-                <span>Rol</span>
-                <select value={role} onChange={(e) => setRole(e.target.value)}>
-                  {ROLES.map((r) => (
-                    <option key={r.value} value={r.value}>{r.label}</option>
-                  ))}
-                </select>
-              </label>
+              {!isClientes && (
+                <label className="field">
+                  <span>Rol</span>
+                  <select value={role} onChange={(e) => setRole(e.target.value)}>
+                    {roleOptions.map((r) => (
+                      <option key={r.value} value={r.value}>{r.label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="field">
                 <span>WhatsApp{whatsappRequired(role) ? " *" : ""}</span>
                 <input
@@ -285,7 +312,7 @@ export function UsersAdmin() {
             {formError && <div className="form-error">{formError}</div>}
 
             <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "Guardando..." : "Guardar usuario"}
+              {saving ? "Guardando..." : `Guardar ${noun}`}
             </button>
           </form>
         )}
@@ -298,32 +325,38 @@ export function UsersAdmin() {
             <thead>
               <tr>
                 <th>Usuario</th>
-                <th>Rol</th>
+                {!isClientes && <th>Rol</th>}
                 <th>WhatsApp</th>
                 <th>Empresas</th>
-                <th>Colas</th>
+                {!isClientes && <th>Colas</th>}
                 <th>Estado</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
               {loading && users.length === 0 && (
-                <tr><td colSpan={7} className="table-empty">Cargando usuarios...</td></tr>
+                <tr><td colSpan={isClientes ? 5 : 7} className="table-empty">Cargando...</td></tr>
               )}
 
-              {users.map((user) => (
+              {!loading && visibleUsers.length === 0 && !error && (
+                <tr><td colSpan={isClientes ? 5 : 7} className="table-empty">{isClientes ? "No hay clientes todavía" : "No hay usuarios internos todavía"}</td></tr>
+              )}
+
+              {visibleUsers.map((user) => (
                 <tr key={user.id}>
                   <td className="unit-name">{user.username}</td>
 
                   {editingId === user.id ? (
                     <>
-                      <td>
-                        <select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
-                          {ROLES.map((r) => (
-                            <option key={r.value} value={r.value}>{r.label}</option>
-                          ))}
-                        </select>
-                      </td>
+                      {!isClientes && (
+                        <td>
+                          <select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
+                            {roleOptions.map((r) => (
+                              <option key={r.value} value={r.value}>{r.label}</option>
+                            ))}
+                          </select>
+                        </td>
+                      )}
                       <td>
                         <input
                           className="inline-input"
@@ -348,7 +381,7 @@ export function UsersAdmin() {
                           </div>
                         )}
                       </td>
-                      <td>
+                      {!isClientes && <td>
                         {usesQueues(editRole) && (
                           <div className="company-checklist company-checklist-compact">
                             {queues.map((q) => (
@@ -363,7 +396,7 @@ export function UsersAdmin() {
                             ))}
                           </div>
                         )}
-                      </td>
+                      </td>}
                       <td>
                         <input
                           className="inline-input"
@@ -383,14 +416,14 @@ export function UsersAdmin() {
                     </>
                   ) : (
                     <>
-                      <td>{ROLES.find((r) => r.value === user.role)?.label || user.role}</td>
+                      {!isClientes && <td>{ROLES.find((r) => r.value === user.role)?.label || user.role}</td>}
                       <td>{user.whatsapp || "—"}</td>
                       <td>
                         {user.role === "root"
                           ? "Todas"
                           : user.companies.map((c) => c.name).join(", ") || "—"}
                       </td>
-                      <td>{user.queues.map((q) => q.name).join(", ") || "—"}</td>
+                      {!isClientes && <td>{user.queues.map((q) => q.name).join(", ") || "—"}</td>}
                       <td>
                         <span className={user.active ? "badge badge-online" : "badge badge-offline"}>
                           {user.active ? "Activo" : "Inactivo"}

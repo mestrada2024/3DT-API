@@ -48,6 +48,13 @@ import { notifyAgentRequest } from "./chat-notification.service";
 export const BOT_STATUS_MENU = "menu";
 export const BOT_STATUS_SELF_SERVICE = "consulta";
 export const BOT_STATUS_TRANSFERRED = "transferido";
+/**
+ * Un agente ya escribió en el ticket (pedido 2026-10-29: "una vez un
+ * agente inicie la conversación ya no debe pasar al bot y se debe
+ * quedar en conversación con el agente"). Desde acá el bot no
+ * responde nada en ese ticket — ni consultas ni avisos.
+ */
+export const BOT_STATUS_WITH_AGENT = "con_agente";
 
 /** Palabras con las que el cliente pide un agente humano. */
 const AGENT_REQUEST_PATTERN = /\b(agente|agentes|asesor|asesora|humano|operador|operadora|persona)\b/;
@@ -763,6 +770,10 @@ export async function handleClientMessage(
   ticket: ChatTicket,
   text: string
 ): Promise<void> {
+
+  if (ticket.botStatus === BOT_STATUS_WITH_AGENT) {
+    return;
+  }
 
   const normalized = text
     .toLowerCase()

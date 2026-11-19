@@ -46,6 +46,7 @@ export function App() {
 
           <Route element={<RootRoute />}>
             <Route path="/admin/usuarios" element={<UsersAdmin />} />
+            <Route path="/admin/clientes" element={<UsersAdmin audience="clientes" />} />
             <Route path="/admin/mensajeria" element={<MessagingAdmin />} />
             <Route path="/admin/colas" element={<QueuesAdmin />} />
           </Route>

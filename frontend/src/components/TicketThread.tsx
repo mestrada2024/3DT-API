@@ -175,8 +175,16 @@ export function TicketThread({
       {error && <div className="form-error">{error}</div>}
 
       {closed ? (
-        <div className="unit-panel-alerts-empty">Ticket cerrado — no admite más mensajes.</div>
+        <div className="unit-panel-alerts-empty">
+          Ticket cerrado — no admite más mensajes. Para una nueva consulta, abrí un ticket nuevo desde el chat.
+        </div>
       ) : (
+        <>
+        {isCreator && ticket.botStatus === "con_agente" && (
+          <div className="unit-panel-alerts-empty">
+            Estás conversando con {ticket.assignedToUsername || "un agente"}.
+          </div>
+        )}
         <form className="ticket-thread-form" onSubmit={handleSend}>
           <input
             value={text}
@@ -189,6 +197,7 @@ export function TicketThread({
             {sending ? "..." : "Enviar"}
           </button>
         </form>
+        </>
       )}
     </div>
   );

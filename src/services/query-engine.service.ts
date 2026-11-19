@@ -67,7 +67,99 @@ const FUEL_KEYWORDS = ["combustib", "conbustib", "gasolin", "diesel", "tanque", 
 
 const FUEL_ALERT_CODES = ["FUEL_REFILL", "FUEL_THEFT_SUSPECTED"];
 
-const ALERT_KEYWORDS = ["alerta", "alertas", "panico", "emergencia", "sos"];
+const ALERT_KEYWORDS = ["alerta", "alertas", "alarma", "alarmas", "evento", "eventos", "panico", "emergencia", "sos"];
+
+/**
+ * Filtro por tipo de alerta (pedido 2026-10-29: "cuando se haga una
+ * consulta específica, como por ejemplo botón de pánico, que se
+ * muestre solo esas alarmas, si no hay notificarlo"). Códigos del
+ * catálogo CriticalAlertType.
+ *
+ * - phrases: si el texto contiene alguna, el tipo queda elegido y la
+ *   consulta va a "alertas" aunque no diga "alerta" ("exceso de
+ *   velocidad de cv200").
+ * - weak: palabras ambiguas con estado ("batería", "puerta") — solo
+ *   cuentan si el texto además dice alerta/alarma/evento ("alertas de
+ *   batería" sí; "batería de cv200" sigue siendo estado).
+ */
+interface AlertTypeFilter {
+  label: string;
+  codes: string[];
+  phrases: string[];
+  weak?: string[];
+}
+
+const ALERT_TYPE_FILTERS: AlertTypeFilter[] = [
+  { label: "botón de pánico", codes: ["PANIC_BUTTON"], phrases: ["panico", "sos", "emergencia"] },
+  { label: "exceso de velocidad", codes: ["OVERSPEEDING"], phrases: ["exceso de velocidad", "excesos de velocidad", "velocidad excesiva", "sobrevelocidad"], weak: ["velocidad"] },
+  { label: "frenado brusco", codes: ["EXCESSIVE_DECELERATION"], phrases: ["frenado brusco", "frenada brusca", "frenazo"] },
+  { label: "aceleración brusca", codes: ["EXCESSIVE_ACCELERATION"], phrases: ["aceleracion brusca", "acelerada brusca", "arrancon"] },
+  { label: "giro brusco", codes: ["EXCESSIVE_LATERAL_G"], phrases: ["giro brusco", "curva brusca", "giros bruscos"] },
+  { label: "accidente", codes: ["ACCIDENT"], phrases: ["accidente", "choque", "colision"] },
+  { label: "puerta del motorista", codes: ["DRIVER_DOOR"], phrases: ["puerta del motorista", "puerta del conductor", "puerta del piloto"] },
+  { label: "puerta del copiloto", codes: ["CO_PILOT_DOOR"], phrases: ["puerta del copiloto"] },
+  { label: "puerta trasera izquierda", codes: ["REAR_LEFT_DOOR"], phrases: ["puerta trasera izquierda"] },
+  { label: "puerta trasera derecha", codes: ["REAR_RIGHT_DOOR"], phrases: ["puerta trasera derecha"] },
+  { label: "apertura de puertas", codes: ["DRIVER_DOOR", "CO_PILOT_DOOR", "REAR_LEFT_DOOR", "REAR_RIGHT_DOOR"], phrases: ["apertura de puerta", "puertas abiertas", "puerta abierta"], weak: ["puerta", "puertas"] },
+  { label: "pérdida de batería / energía", codes: ["WEBHOOK_PERDIDA_DE_BATERIA_PRINCIPAL_", "EXTERNAL_POWER_FAILURE"], phrases: ["perdida de bateria", "falla de energia", "desconexion de bateria", "corte de energia"], weak: ["bateria", "energia"] },
+  { label: "conexión de batería", codes: ["WEBHOOK_CONEXION_DE_VOLTAJE_BATERIA_PRINCIPAL"], phrases: ["conexion de bateria", "conexion de voltaje", "reconexion de bateria"] },
+  { label: "remoción de antena GPS", codes: ["GPS_ANTENNA_REMOVAL"], phrases: ["antena"] },
+  { label: "freno de mano", codes: ["HANDBRAKE"], phrases: ["freno de mano"] },
+  { label: "ralentí", codes: ["WEBHOOK_ALERTA_RALENT_"], phrases: ["ralenti"] },
+  { label: "roaming", codes: ["UNIT_ROAMING"], phrases: ["roaming"] },
+  { label: "alarma del vehículo", codes: ["ALARM"], phrases: ["alarma del vehiculo", "alarma de la unidad"] }
+];
+
+interface MatchedAlertType {
+  label: string;
+  codes: string[];
+  /** Para filtrar el feed externo de 3DT, que trae nombres libres. */
+  terms: string[];
+}
+
+function hasAlertWord(normalizedText: string): boolean {
+  return /\b(alerta|alertas|alarma|alarmas|evento|eventos)\b/.test(normalizedText);
+}
+
+/**
+ * Tipo de alerta pedido. Gana la frase más larga (así "puerta del
+ * motorista" le gana a "puerta"). Como respaldo, el nombre de un tipo
+ * del catálogo escrito tal cual ("remoción de antena gps").
+ */
+function matchAlertType(
+  normalizedText: string,
+  catalog: Array<{ code: string; name: string }>
+): MatchedAlertType | null {
+
+  let best: { filter: AlertTypeFilter; score: number } | null = null;
+  const alertWord = hasAlertWord(normalizedText);
+
+  for (const filter of ALERT_TYPE_FILTERS) {
+    const candidates = [...filter.phrases, ...(alertWord ? filter.weak ?? [] : [])];
+    for (const phrase of candidates) {
+      if (new RegExp(`\\b${phrase}\\b`).test(normalizedText) && (!best || phrase.length > best.score)) {
+        best = { filter, score: phrase.length };
+      }
+    }
+  }
+
+  if (best) {
+    return {
+      label: best.filter.label,
+      codes: best.filter.codes,
+      terms: [...best.filter.phrases, ...(best.filter.weak ?? []), normalize(best.filter.label)]
+    };
+  }
+
+  for (const type of catalog) {
+    const name = normalize(type.name).replace(/[^a-z0-9 ]/g, "").trim();
+    if (name.length >= 5 && normalizedText.includes(name)) {
+      return { label: type.name.toLowerCase(), codes: [type.code], terms: [name] };
+    }
+  }
+
+  return null;
+}
 /**
  * "Estado del vehículo" — agregado 2026-10-26 (ejemplo real: ticket
  * #7, "quiero saber el estado del vehículo Telefono Mauricio"). Se
@@ -115,7 +207,7 @@ function normalize(text: string): string {
     .trim();
 }
 
-function classifyDomain(normalizedText: string): QueryDomain {
+function classifyDomain(normalizedText: string, alertTypeRequested = false): QueryDomain {
 
   if (REPORT_KEYWORDS.some((kw) => normalizedText.includes(kw))) {
     return "reporte";
@@ -133,7 +225,7 @@ function classifyDomain(normalizedText: string): QueryDomain {
     return "combustible";
   }
 
-  if (ALERT_KEYWORDS.some((kw) => normalizedText.includes(kw))) {
+  if (alertTypeRequested || ALERT_KEYWORDS.some((kw) => normalizedText.includes(kw))) {
     return "alertas";
   }
 
@@ -237,6 +329,10 @@ const QUERY_STOPWORDS = new Set([
   "unidad", "unidades", "quiero", "saber", "ver", "dame", "muestrame", "mostrar",
   "cuales", "son", "mis", "las", "los", "del", "que", "por", "favor", "hoy", "ayer",
   "semana", "mes", "estado", "donde", "esta", "panico", "emergencia", "top",
+  "alarma", "alarmas", "evento", "eventos", "boton", "exceso", "excesos", "velocidad", "frenado",
+  "frenada", "brusco", "brusca", "bruscos", "giro", "giros", "aceleracion", "accidente", "choque",
+  "puerta", "puertas", "motorista", "conductor", "copiloto", "trasera", "izquierda", "derecha",
+  "antena", "roaming", "ralenti", "freno", "mano", "bateria", "energia", "perdida", "conexion", "voltaje",
   "combustible", "conbustible", "gasolina", "diesel", "tanque", "galones", "nivel",
   "busca", "buscar", "recarga", "recargas", "robo", "extraccion",
   "reporte", "informe", "pdf", "genera", "generar", "generame", "desde", "hasta",
@@ -488,22 +584,30 @@ async function resolveAlerts(
   allowedCompanyUids: string[] | null,
   matchedUnit: CandidateUnit | null,
   matchedCompany: CandidateCompany | null,
-  normalizedText: string
+  normalizedText: string,
+  alertType: MatchedAlertType | null
 ): Promise<QueryEngineResult> {
 
   const warnings: string[] = [];
   const range = extractDateRange(normalizedText);
   const limit = extractLimit(normalizedText);
   const periodLabel = range ? ` (${range.label})` : "";
+  /** "alerta(s) de botón de pánico" cuando se pidió un tipo puntual. */
+  const typeLabel = alertType ? ` de ${alertType.label}` : "";
 
   const where: {
     occurredAt?: { gte: Date; lte: Date };
     unitUid?: string;
     companyUid?: string | { in: string[] };
+    alertTypeCode?: { in: string[] };
   } = {};
 
   if (range) {
     where.occurredAt = { gte: range.gte, lte: range.lte };
+  }
+
+  if (alertType) {
+    where.alertTypeCode = { in: alertType.codes };
   }
 
   /**
@@ -542,8 +646,8 @@ async function resolveAlerts(
         ? { uid: matchedUnit.externalId, name: matchedUnit.name }
         : null,
       message: localAlerts.length < limit
-        ? `Solo hay ${localAlerts.length} alerta(s)${scopeLabel}${periodLabel} (pediste ${limit}):`
-        : `Últimas ${localAlerts.length} alerta(s)${scopeLabel}${periodLabel}:`,
+        ? `Solo hay ${localAlerts.length} alerta(s)${typeLabel}${scopeLabel}${periodLabel} (pediste ${limit}):`
+        : `Últimas ${localAlerts.length} alerta(s)${typeLabel}${scopeLabel}${periodLabel}:`,
       data: localAlerts,
       warnings
     };
@@ -563,7 +667,7 @@ async function resolveAlerts(
       domain: "alertas",
       source: "not_found",
       matchedUnit: null,
-      message: `No se encontraron alertas${scopeLabel}${periodLabel}.`,
+      message: `No se encontraron alertas${typeLabel}${scopeLabel}${periodLabel}.`,
       data: [],
       warnings
     };
@@ -585,7 +689,16 @@ async function resolveAlerts(
 
       const strippedVehicle = alert.Vehicle.replace(/\s*[([][^)\]]*[)\]]\s*$/, "").trim();
 
-      return normalize(strippedVehicle).includes(normalizedUnitName);
+      if (!normalize(strippedVehicle).includes(normalizedUnitName)) {
+        return false;
+      }
+
+      if (!alertType) {
+        return true;
+      }
+
+      const alertText = normalize(`${alert.AlertName || ""} ${alert.AlertType || ""}`);
+      return alertType.terms.some((term) => alertText.includes(term));
     });
 
     warnings.push(
@@ -598,8 +711,8 @@ async function resolveAlerts(
       matchedUnit: { uid: matchedUnit.externalId, name: matchedUnit.name },
       message:
         externalAlerts.length > 0
-          ? `${externalAlerts.length} alerta(s) encontradas en 3Dtracking (fuente externa, últimas 24h) — no estaban en el sistema local.`
-          : `Sin alertas locales${periodLabel} ni en la fuente externa de 3Dtracking (últimas 24h).`,
+          ? `${externalAlerts.length} alerta(s)${typeLabel} encontradas en 3Dtracking (fuente externa, últimas 24h) — no estaban en el sistema local.`
+          : `No se encontraron alertas${typeLabel} de ${matchedUnit.name}${periodLabel}, ni en el sistema ni en 3Dtracking (últimas 24h).`,
       data: externalAlerts.slice(0, limit),
       warnings
     };
@@ -614,7 +727,7 @@ async function resolveAlerts(
       domain: "alertas",
       source: "not_found",
       matchedUnit: { uid: matchedUnit.externalId, name: matchedUnit.name },
-      message: `Sin alertas locales${periodLabel} y la fuente externa de 3Dtracking no respondió.`,
+      message: `No se encontraron alertas${typeLabel} de ${matchedUnit.name}${periodLabel} en el sistema (3Dtracking no respondió para revisar las últimas 24h).`,
       data: [],
       warnings
     };
@@ -1024,7 +1137,9 @@ export async function routeQuery(
 ): Promise<QueryEngineResult> {
 
   const normalizedText = normalize(params.text);
-  const domain = classifyDomain(normalizedText);
+  const alertCatalog = await prisma.criticalAlertType.findMany({ select: { code: true, name: true } });
+  const alertType = matchAlertType(normalizedText, alertCatalog);
+  const domain = classifyDomain(normalizedText, alertType !== null);
 
   const allowedCompanyUids = await getAllowedCompanyUids(prisma, params.userId, params.role);
 
@@ -1121,7 +1236,7 @@ export async function routeQuery(
   }
 
   if (domain === "alertas") {
-    return resolveAlerts(prisma, allowedCompanyUids, matchedUnit, matchedCompany, normalizedText);
+    return resolveAlerts(prisma, allowedCompanyUids, matchedUnit, matchedCompany, normalizedText, alertType);
   }
 
   if (domain === "reporte") {

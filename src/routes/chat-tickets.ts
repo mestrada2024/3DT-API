@@ -6,9 +6,11 @@ import {
   BOT_STATUS_MENU,
   BOT_STATUS_SELF_SERVICE,
   BOT_STATUS_TRANSFERRED,
+  BOT_STATUS_WITH_AGENT,
   handleClientMessage,
   startConversation
 } from "../services/chat-bot.service";
+import { notifyClientMessage, notifyTicketAssigned } from "../services/chat-notification.service";
 
 interface CreateTicketBody {
   subject?: string;
@@ -597,6 +599,22 @@ const chatTicketsRoutes: FastifyPluginAsync = async (app) => {
 
         const updated = await app.prisma.chatTicket.update({ where: { id }, data });
 
+        /**
+         * Asignado a otra persona (no a quien hace el cambio) y distinto
+         * del que ya estaba → aviso en su campana.
+         */
+        if (
+          updated.assignedToUserId !== null &&
+          updated.assignedToUserId !== existing.assignedToUserId &&
+          updated.assignedToUserId !== userId
+        ) {
+          try {
+            await notifyTicketAssigned(app.prisma, updated, updated.assignedToUserId, actor.username ?? null);
+          } catch (notifyError) {
+            app.log.error(notifyError, "Chat tickets: falló el aviso de asignación");
+          }
+        }
+
         await logAction(app.prisma, {
           ...actor,
           module: "chat-tickets",
@@ -770,6 +788,20 @@ const chatTicketsRoutes: FastifyPluginAsync = async (app) => {
             app.log.error(botError, "Chat bot: falló la respuesta automática");
           }
 
+          /**
+           * Ticket que YA estaba en una cola antes de este mensaje:
+           * avisar para seguimiento. Si este mensaje es justo el que lo
+           * pasó a la cola ("agente"), el aviso de pedido de agente ya
+           * salió en handOffToAgent — no se duplica.
+           */
+          if (ticket.queueId !== null && ticket.botStatus !== BOT_STATUS_MENU && ticket.botStatus !== BOT_STATUS_SELF_SERVICE) {
+            try {
+              await notifyClientMessage(app.prisma, ticket, text);
+            } catch (notifyError) {
+              app.log.error(notifyError, "Chat tickets: falló el aviso de mensaje nuevo");
+            }
+          }
+
         } else {
 
           const data: {
@@ -828,12 +860,13 @@ const chatTicketsRoutes: FastifyPluginAsync = async (app) => {
           }
 
           /**
-           * Si un agente (o root/admin) responde mientras el bot todavía
-           * atiende, el bot se detiene; si el cliente ya había elegido
-           * una cola (modo consulta), el ticket entra a esa cola.
+           * Cualquier mensaje de un agente (o supervisor/root/admin)
+           * deja el ticket "con_agente": el bot no vuelve a intervenir
+           * (pedido 2026-10-29). Si el cliente ya había elegido una
+           * cola (modo consulta), además el ticket entra a esa cola.
            */
-          if (ticket.botStatus === BOT_STATUS_MENU || ticket.botStatus === BOT_STATUS_SELF_SERVICE) {
-            data.botStatus = BOT_STATUS_TRANSFERRED;
+          if (ticket.botStatus !== BOT_STATUS_WITH_AGENT) {
+            data.botStatus = BOT_STATUS_WITH_AGENT;
           }
 
           if (ticket.botStatus === BOT_STATUS_SELF_SERVICE && ticket.queueId === null && ticket.botMenuQueueId !== null) {
